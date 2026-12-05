@@ -1,0 +1,8 @@
+django==6.1.3
+requests
+pillow
+djangorestframework
+django-cors-headers
+openai
+google-genai
+python-dotenv

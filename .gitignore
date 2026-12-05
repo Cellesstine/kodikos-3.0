@@ -1,0 +1,7 @@
+.venv
+resources
+solutions
+.env
+node_modules/
+__pycache__/
+*.pyc
