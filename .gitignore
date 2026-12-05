@@ -1,7 +1,6 @@
 .venv
-resources
-solutions
 .env
+.gitignore
 node_modules/
 __pycache__/
-*.pyc
+
