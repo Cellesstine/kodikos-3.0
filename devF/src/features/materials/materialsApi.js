@@ -42,11 +42,13 @@ export function useMaterialsQuery({ projectId = '', status = '', search = '', pa
       // Compute onHand and latest unitCost from movements
       const balanceByMat = {};
       const lastCostByMat = {};
+      const siteMovedMatIds = new Set();
       for (const mv of rawMovements) {
         if (projectLocIds.size > 0 && !projectLocIds.has(mv.location)) {
           // still include if location wasn't filtered by site, otherwise scope to project
           continue;
         }
+        siteMovedMatIds.add(mv.material);
         balanceByMat[mv.material] = (balanceByMat[mv.material] || 0) + Number(mv.qty || 0);
         if (mv.unit_cost && !lastCostByMat[mv.material]) {
           lastCostByMat[mv.material] = Number(mv.unit_cost);
@@ -125,7 +127,7 @@ export function useMaterialsQuery({ projectId = '', status = '', search = '', pa
         });
 
       const q = search.trim().toLowerCase();
-      const stock = mappedStock.filter((item) => {
+      const matchesFilter = (item) => {
         const okStatus = !status || status === 'all' || item.forecastStatus === status;
         const okQ =
           !q ||
@@ -133,7 +135,13 @@ export function useMaterialsQuery({ projectId = '', status = '', search = '', pa
           item.code.toLowerCase().includes(q) ||
           (item.sku || '').toLowerCase().includes(q);
         return okStatus && okQ;
-      });
+      };
+
+      const siteStockAll = mappedStock.filter(
+        (item) => siteMovedMatIds.has(item.id) || item.onHand > 0
+      );
+      const stock = siteStockAll.filter(matchesFilter);
+      const catalog = mappedStock.filter(matchesFilter);
 
       const movements = mappedMovements.filter(
         (m) =>
@@ -145,8 +153,9 @@ export function useMaterialsQuery({ projectId = '', status = '', search = '', pa
 
       return {
         stock,
+        catalog,
         movements,
-        total: mappedStock.length,
+        total: siteStockAll.length,
       };
     },
   });

@@ -25,17 +25,27 @@ export function useDeliveriesQuery({ projectId = '', status = '', search = '', p
       const supMap = Object.fromEntries(suppliers.map((s) => [s.id, s]));
       const matMap = Object.fromEntries(materials.map((m) => [m.id, m]));
 
+      const acceptedByPoLine = {};
+      for (const dv of rawDeliveries) {
+        for (const l of dv.lines || []) {
+          const acc = Math.max(0, Number(l.qty_received || 0) - Number(l.qty_rejected || 0));
+          acceptedByPoLine[l.po_line] = (acceptedByPoLine[l.po_line] || 0) + acc;
+        }
+      }
+
       const deliveredItems = rawDeliveries.map((dv) => {
         const lines = dv.lines || [];
         const first = lines[0];
         const orderedQty = lines.reduce((s, l) => s + Number(l.ordered_qty || 0), 0);
         const receivedQty = lines.reduce((s, l) => s + Number(l.qty_received || 0), 0);
         const rejectedQty = lines.reduce((s, l) => s + Number(l.qty_rejected || 0), 0);
+        const totalAccepted = lines.reduce((s, l) => s + (acceptedByPoLine[l.po_line] || 0), 0);
+        const remainingQty = Math.max(0, orderedQty - totalAccepted);
         const valueDzd = lines.reduce(
           (s, l) => s + Number(l.qty_received || 0) * Number(l.unit_price || 0),
           0
         );
-        const hasDiscrepancy = rejectedQty > 0 || (orderedQty > 0 && receivedQty < orderedQty);
+        const hasDiscrepancy = (rejectedQty > 0 || (orderedQty > 0 && totalAccepted < orderedQty)) && remainingQty > 0;
 
         return {
           id: dv.id,
@@ -50,6 +60,7 @@ export function useDeliveriesQuery({ projectId = '', status = '', search = '', p
               : first?.material_name || 'Livraison chantier',
           orderedQty,
           deliveredQty: receivedQty - rejectedQty,
+          remainingQty,
           unit: first?.material_unit || 'u',
           valueDzd,
           vehiclePlate: dv.location_name || 'Portail Site',
@@ -193,6 +204,12 @@ export function useScheduleDeliveryMutation() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['deliveries'] });
       qc.invalidateQueries({ queryKey: ['procurement'] });
+      qc.invalidateQueries({ queryKey: ['budget-lines'] });
+      qc.invalidateQueries({ queryKey: ['projects'] });
+      qc.invalidateQueries({ queryKey: ['portfolio-intelligence'] });
+      qc.invalidateQueries({ queryKey: ['project-intelligence'] });
+      qc.invalidateQueries({ queryKey: ['alerts'] });
+      qc.invalidateQueries({ queryKey: ['early-warnings'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
     },
   });
@@ -256,6 +273,12 @@ export function useConfirmDeliveryMutation() {
       qc.invalidateQueries({ queryKey: ['deliveries'] });
       qc.invalidateQueries({ queryKey: ['materials'] });
       qc.invalidateQueries({ queryKey: ['procurement'] });
+      qc.invalidateQueries({ queryKey: ['budget-lines'] });
+      qc.invalidateQueries({ queryKey: ['projects'] });
+      qc.invalidateQueries({ queryKey: ['portfolio-intelligence'] });
+      qc.invalidateQueries({ queryKey: ['project-intelligence'] });
+      qc.invalidateQueries({ queryKey: ['alerts'] });
+      qc.invalidateQueries({ queryKey: ['early-warnings'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
     },
   });

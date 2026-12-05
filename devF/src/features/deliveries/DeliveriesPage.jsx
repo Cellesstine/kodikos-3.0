@@ -147,7 +147,11 @@ export default function DeliveriesPage() {
 
   function openConfirmModal(row, action) {
     setConfirmTarget({ row, action });
-    setDeliveredQty(String(row.deliveredQty ?? row.orderedQty ?? ''));
+    const defaultQty =
+      row.status === 'discrepancy' && row.remainingQty > 0
+        ? row.remainingQty
+        : row.orderedQty ?? row.deliveredQty ?? '';
+    setDeliveredQty(String(defaultQty));
     setConfirmNotes('');
     setConfirmError('');
   }

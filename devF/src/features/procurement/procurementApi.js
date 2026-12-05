@@ -2,7 +2,21 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, unwrapList } from '../../lib/api';
 import { fetchProjectsAndResolve, formatDateTime, formatShortDate } from '../../lib/domainHelpers';
 
-function mapPrStatus(status) {
+function invalidateFinancialQueries(qc) {
+  qc.invalidateQueries({ queryKey: ['procurement'] });
+  qc.invalidateQueries({ queryKey: ['deliveries'] });
+  qc.invalidateQueries({ queryKey: ['materials'] });
+  qc.invalidateQueries({ queryKey: ['budget-lines'] });
+  qc.invalidateQueries({ queryKey: ['projects'] });
+  qc.invalidateQueries({ queryKey: ['portfolio-intelligence'] });
+  qc.invalidateQueries({ queryKey: ['project-intelligence'] });
+  qc.invalidateQueries({ queryKey: ['alerts'] });
+  qc.invalidateQueries({ queryKey: ['early-warnings'] });
+  qc.invalidateQueries({ queryKey: ['dashboard'] });
+}
+
+function mapPrStatus(status, isConverted = false) {
+  if (isConverted || status === 'converted') return 'converted';
   if (status === 'submitted') return 'awaiting_approval';
   return status;
 }
@@ -16,9 +30,10 @@ function mapPoStatus(status) {
 function mapInvoiceMatchStatus(inv) {
   const m = inv.match_status;
   if (m === 'matched' || inv.status === 'matched') return 'matched';
-  if (m === 'qty_mismatch' || m === 'price_mismatch' || m === 'no_receipt' || inv.status === 'disputed') {
-    return 'price_variance';
-  }
+  if (m === 'qty_mismatch') return 'qty_mismatch';
+  if (m === 'price_mismatch') return 'price_mismatch';
+  if (m === 'no_receipt') return 'no_receipt';
+  if (inv.status === 'disputed') return 'qty_mismatch';
   return 'pending';
 }
 
@@ -55,14 +70,23 @@ export function useProcurementQuery({ projectId = '', tab = 'requests', status =
       const blMap = Object.fromEntries(budgetLines.map((b) => [b.id, b]));
       const poMap = Object.fromEntries(rawPos.map((po) => [po.id, po]));
       const poLineMap = {};
+      const linkedPrItemIds = new Set();
       for (const po of rawPos) {
         for (const l of po.lines || []) {
           poLineMap[l.id] = { ...l, po };
+          if (l.request_item) {
+            linkedPrItemIds.add(l.request_item);
+          }
         }
       }
+
       const quoteByMat = {};
       for (const q of quotations) {
-        if (!quoteByMat[q.material]) quoteByMat[q.material] = Number(q.unit_price || 0);
+        if (pid && q.project === pid) {
+          quoteByMat[q.material] = Number(q.unit_price || 0);
+        } else if (quoteByMat[q.material] === undefined) {
+          quoteByMat[q.material] = Number(q.unit_price || 0);
+        }
       }
 
       const deliveryReceivedByPoLine = {};
@@ -71,6 +95,13 @@ export function useProcurementQuery({ projectId = '', tab = 'requests', status =
           const accepted = Number(dl.qty_received || 0) - Number(dl.qty_rejected || 0);
           deliveryReceivedByPoLine[dl.po_line] =
             (deliveryReceivedByPoLine[dl.po_line] || 0) + Math.max(0, accepted);
+        }
+      }
+
+      const invoicedByPoLine = {};
+      for (const inv of rawInvoices) {
+        for (const il of inv.lines || []) {
+          invoicedByPoLine[il.po_line] = (invoicedByPoLine[il.po_line] || 0) + Number(il.qty || 0);
         }
       }
 
@@ -83,6 +114,8 @@ export function useProcurementQuery({ projectId = '', tab = 'requests', status =
           (s, it) => s + Number(it.qty || 0) * (quoteByMat[it.material] || 0),
           0
         );
+        const isConverted =
+          pr.status === 'converted' || items.some((it) => linkedPrItemIds.has(it.id));
         const subject =
           items.length > 1
             ? `${mat?.name || 'Matériaux'} (+${items.length - 1})`
@@ -95,13 +128,18 @@ export function useProcurementQuery({ projectId = '', tab = 'requests', status =
           docType: 'DA',
           projectId: pr.project,
           subject,
+          materialId: firstItem?.material || '',
+          materialName: mat?.name || subject,
+          requestItemId: firstItem?.id || '',
           costCode: mat?.sku || 'Matériaux',
           quantity: totalQty,
           unit: mat?.unit || 'u',
-          status: mapPrStatus(pr.status),
+          status: mapPrStatus(pr.status, isConverted),
           rawStatus: pr.status,
+          isConverted,
           value: estValue,
           neededBy: formatShortDate(pr.needed_by),
+          rawNeededBy: pr.needed_by || '',
           requester: 'Chef de chantier',
         };
       });
@@ -117,6 +155,10 @@ export function useProcurementQuery({ projectId = '', tab = 'requests', status =
           (s, l) => s + (deliveryReceivedByPoLine[l.id] || 0),
           0
         );
+        const invoicedQty = lines.reduce(
+          (s, l) => s + (invoicedByPoLine[l.id] || 0),
+          0
+        );
         const value = lines.reduce(
           (s, l) => s + Number(l.qty || 0) * Number(l.unit_price || 0),
           0
@@ -127,10 +169,20 @@ export function useProcurementQuery({ projectId = '', tab = 'requests', status =
           entityKind: 'po',
           reference: po.number,
           projectId: po.project,
+          supplierId: po.supplier,
           supplier: sup?.name || 'Fournisseur',
+          materialId: firstLine?.material || '',
+          materialName: mat?.name || 'Matériau',
+          budgetLineId: firstLine?.budget_line || '',
           costCode: bl ? `${bl.code} ${bl.description}`.trim() : 'Budget',
           orderedQty,
           receivedQty,
+          remainingQty: Math.max(0, orderedQty - receivedQty),
+          invoicedQty,
+          uninvoicedAcceptedQty: Math.max(0, receivedQty - invoicedQty),
+          unitPrice: Number(firstLine?.unit_price || 0),
+          firstPoLineId: firstLine?.id || '',
+          lines,
           unit: mat?.unit || 'u',
           value,
           status: mapPoStatus(po.status),
@@ -218,6 +270,7 @@ export function useProcurementQuery({ projectId = '', tab = 'requests', status =
 
           return {
             id: inv.id,
+            entityKind: 'invoice',
             invoiceNumber: inv.invoice_no,
             poReference: po?.number || '—',
             supplier: sup?.name || 'Fournisseur',
@@ -225,6 +278,8 @@ export function useProcurementQuery({ projectId = '', tab = 'requests', status =
             poAmount,
             varianceAmount: Number((billedAmount - poAmount).toFixed(2)),
             matchStatus: mapInvoiceMatchStatus(inv),
+            rawMatchStatus: inv.match_status || '',
+            matchDetails: inv.match_details || [],
             dueDate: formatShortDate(inv.date),
           };
         });
@@ -233,6 +288,10 @@ export function useProcurementQuery({ projectId = '', tab = 'requests', status =
       const matchesStatus = (val) => !status || status === 'all' || val === status;
 
       return {
+        allRequests: mappedRequests,
+        allOrders: mappedOrders,
+        allApprovals: mappedApprovals,
+        allInvoices: mappedInvoices,
         requests: mappedRequests.filter((r) => {
           const okQ =
             !q ||
@@ -273,8 +332,43 @@ export function useProcurementQuery({ projectId = '', tab = 'requests', status =
           return matchesStatus(inv.matchStatus) && okQ;
         }),
         requestsTotal: mappedRequests.length,
+        budgetLines,
+        suppliers,
+        materials,
       };
     },
+  });
+}
+
+async function resolveApprovedSupplier(preferredName = '') {
+  const suppliers = unwrapList(await api.get('/suppliers/suppliers/'));
+  if (preferredName.trim()) {
+    const match = suppliers.find(
+      (s) => s.name.toLowerCase() === preferredName.trim().toLowerCase()
+    );
+    if (match) {
+      if (match.status !== 'approved') {
+        await api.patch(`/suppliers/suppliers/${match.id}/`, { status: 'approved' }).catch(() => null);
+      }
+      return match;
+    }
+    return api.post('/suppliers/suppliers/create/', {
+      name: preferredName.trim(),
+      tax_id: `NIF-${Date.now().toString().slice(-6)}`,
+      status: 'approved',
+    });
+  }
+  const approved = suppliers.find((s) => s.status === 'approved') || suppliers[0];
+  if (approved) {
+    if (approved.status !== 'approved') {
+      await api.patch(`/suppliers/suppliers/${approved.id}/`, { status: 'approved' }).catch(() => null);
+    }
+    return approved;
+  }
+  return api.post('/suppliers/suppliers/create/', {
+    name: 'Fournisseur Standard BTP',
+    tax_id: `NIF-${Date.now().toString().slice(-6)}`,
+    status: 'approved',
   });
 }
 
@@ -311,6 +405,30 @@ export function useCreatePurchaseRequestMutation() {
         });
       }
 
+      const qty = Math.max(0.001, Number(payload.quantity || 1));
+      const estTotal = Math.max(0, Number(payload.value || 0));
+      if (estTotal > 0) {
+        const unitPrice = estTotal / qty;
+        const quotations = unwrapList(await api.get('/procurement/quotations/'));
+        const existingQuote =
+          quotations.find((q) => q.material === material.id && q.project === project.id) ||
+          quotations.find((q) => q.material === material.id);
+
+        if (existingQuote) {
+          await api.patch(`/procurement/quotations/${existingQuote.id}/`, {
+            unit_price: unitPrice.toFixed(2),
+          });
+        } else {
+          const sup = await resolveApprovedSupplier();
+          await api.post('/procurement/quotations/create/', {
+            supplier: sup.id,
+            material: material.id,
+            project: project.id,
+            unit_price: unitPrice.toFixed(2),
+          });
+        }
+      }
+
       const pr = await api.post('/procurement/purchase-requests/create/', {
         project: project.id,
         site: site.id,
@@ -318,7 +436,7 @@ export function useCreatePurchaseRequestMutation() {
         items: [
           {
             material: material.id,
-            qty: Number(payload.quantity || 1).toFixed(3),
+            qty: qty.toFixed(3),
           },
         ],
       });
@@ -328,8 +446,127 @@ export function useCreatePurchaseRequestMutation() {
       return pr;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['procurement'] });
-      qc.invalidateQueries({ queryKey: ['dashboard'] });
+      invalidateFinancialQueries(qc);
+    },
+  });
+}
+
+export function useCreatePurchaseOrderMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload) => {
+      const { project } = await fetchProjectsAndResolve(payload.projectId);
+      if (!project) throw new Error('Aucun chantier actif trouvé.');
+
+      const supplier = payload.supplierId
+        ? await api.get(`/suppliers/suppliers/${payload.supplierId}/`)
+        : await resolveApprovedSupplier(payload.supplierName || '');
+      if (supplier.status !== 'approved') {
+        await api.patch(`/suppliers/suppliers/${supplier.id}/`, { status: 'approved' });
+      }
+
+      let materialId = payload.materialId;
+      if (!materialId) {
+        const mats = unwrapList(await api.get('/inventory/materials/'));
+        const matName = (payload.materialName || '').trim();
+        let mat = mats.find((m) => m.name.toLowerCase() === matName.toLowerCase());
+        if (!mat) {
+          mat = await api.post('/inventory/materials/create/', {
+            sku: `MAT-${Date.now().toString().slice(-5)}`,
+            name: matName || 'Matériau chantier',
+            unit: payload.unit || 'u',
+          });
+        }
+        materialId = mat.id;
+      }
+
+      const qty = Math.max(0.001, Number(payload.quantity || 1));
+      const unitPrice = Math.max(0, Number(payload.unitPrice || 0));
+      const totalAmount = qty * unitPrice;
+
+      let budgetLineId = payload.budgetLineId;
+      if (!budgetLineId) {
+        const bls = unwrapList(await api.get(`/budgets/budget-lines/?project=${project.id}`));
+        const suitable = bls.find((b) => Number(b.available ?? b.amount) >= totalAmount) || bls[0];
+        if (suitable) {
+          budgetLineId = suitable.id;
+        } else {
+          const createdBl = await api.post('/budgets/budget-lines/create/', {
+            project: project.id,
+            code: `LOT-${Date.now().toString().slice(-4)}`,
+            description: `Approvisionnement ${(payload.materialName || 'Matériaux').slice(0, 120)}`,
+            amount: Math.max(totalAmount, 1000).toFixed(2),
+          });
+          budgetLineId = createdBl.id;
+        }
+      }
+
+      const poNumber =
+        (payload.poNumber || '').trim() || `BC-${Date.now().toString().slice(-5)}`;
+      const promisedDate = /^\d{4}-\d{2}-\d{2}$/.test(payload.promisedDate || '')
+        ? payload.promisedDate
+        : new Date().toISOString().slice(0, 10);
+
+      const po = await api.post('/procurement/purchase-orders/create/', {
+        number: poNumber,
+        project: project.id,
+        supplier: supplier.id,
+        lines: [
+          {
+            material: materialId,
+            budget_line: budgetLineId,
+            request_item: payload.requestItemId || null,
+            qty: qty.toFixed(3),
+            unit_price: unitPrice.toFixed(2),
+            promised_date: promisedDate,
+          },
+        ],
+      });
+
+      await api.post(`/procurement/purchase-orders/${po.id}/submit/`, {});
+      if (payload.approveImmediately) {
+        await api.post(`/procurement/purchase-orders/${po.id}/approve/`, {
+          comment: payload.notes || 'Approved on creation',
+        });
+      }
+      return po;
+    },
+    onSuccess: () => {
+      invalidateFinancialQueries(qc);
+    },
+  });
+}
+
+export function useCreateInvoiceMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload) => {
+      const po = await api.get(`/procurement/purchase-orders/${payload.poId}/`);
+      const firstLine = (po.lines || [])[0];
+      if (!firstLine) throw new Error('Aucune ligne sur ce bon de commande.');
+
+      const invDate = /^\d{4}-\d{2}-\d{2}$/.test(payload.date || '')
+        ? payload.date
+        : new Date().toISOString().slice(0, 10);
+
+      const invoice = await api.post('/procurement/invoices/create/', {
+        supplier: po.supplier,
+        invoice_no: payload.invoiceNo.trim(),
+        date: invDate,
+        lines: [
+          {
+            po_line: payload.poLineId || firstLine.id,
+            qty: Number(payload.quantity || 0).toFixed(3),
+            unit_price: Number(payload.unitPrice || firstLine.unit_price || 0).toFixed(2),
+          },
+        ],
+      });
+
+      const matchRes = await api.post(`/procurement/invoices/${invoice.id}/match/`, {});
+      return { invoice, matchRes };
+    },
+    onSuccess: () => {
+      invalidateFinancialQueries(qc);
     },
   });
 }
@@ -337,15 +574,32 @@ export function useCreatePurchaseRequestMutation() {
 export function useConfirmProcurementActionMutation() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async ({ itemId, reference, action, notes }) => {
+    mutationFn: async ({ itemId, entityKind, reference, action, notes }) => {
       if (action === 'resolve_match') {
-        return api.post(`/procurement/invoices/${itemId}/match/`, {});
+        const res = await api.post(`/procurement/invoices/${itemId}/match/`, {});
+        if (res?.status && res.status !== 'matched') {
+          const detail = (res.details || [])[0];
+          const extra = detail
+            ? ` (invoiced ${detail.invoiced_qty} vs accepted ${detail.accepted_qty}, price diff ${detail.price_diff})`
+            : '';
+          throw new Error(
+            `3-way match failed (${res.status})${extra}. Log remaining receipt or fix discrepancy first.`
+          );
+        }
+        return res;
       }
 
       if (action === 'record_receipt') {
         const po = await api.get(`/procurement/purchase-orders/${itemId}/`);
-        const sites = unwrapList(await api.get(`/projects/sites/?project=${po.project}`));
-        const locs = unwrapList(await api.get('/inventory/stock-locations/'));
+        const [sitesRes, locsRes, delRes] = await Promise.all([
+          api.get(`/projects/sites/?project=${po.project}`),
+          api.get('/inventory/stock-locations/'),
+          api.get(`/procurement/deliveries/?project=${po.project}`).catch(() => ({ results: [] })),
+        ]);
+        const sites = unwrapList(sitesRes);
+        const locs = unwrapList(locsRes);
+        const deliveries = unwrapList(delRes);
+
         let location = locs.find((l) => sites.some((s) => s.id === l.site)) || locs[0];
         if (!location && sites[0]) {
           location = await api.post('/inventory/stock-locations/create/', {
@@ -355,11 +609,34 @@ export function useConfirmProcurementActionMutation() {
         }
         if (!location) throw new Error('Aucun emplacement de stock configuré pour ce chantier.');
 
-        const lines = (po.lines || []).map((l) => ({
-          po_line: l.id,
-          qty_received: l.qty,
-          qty_rejected: '0.000',
-        }));
+        const acceptedByPoLine = {};
+        for (const dv of deliveries) {
+          for (const dl of dv.lines || []) {
+            const acc = Math.max(0, Number(dl.qty_received || 0) - Number(dl.qty_rejected || 0));
+            acceptedByPoLine[dl.po_line] = (acceptedByPoLine[dl.po_line] || 0) + acc;
+          }
+        }
+
+        const lines = (po.lines || [])
+          .map((l) => {
+            const remaining = Math.max(0, Number(l.qty || 0) - (acceptedByPoLine[l.id] || 0));
+            return {
+              po_line: l.id,
+              qty_received: remaining.toFixed(3),
+              qty_rejected: '0.000',
+              remaining,
+            };
+          })
+          .filter((l) => l.remaining > 0)
+          .map(({ po_line, qty_received, qty_rejected }) => ({
+            po_line,
+            qty_received,
+            qty_rejected,
+          }));
+
+        if (lines.length === 0) {
+          throw new Error('Toutes les quantités de ce bon de commande ont déjà été réceptionnées.');
+        }
 
         return api.post(`/procurement/purchase-orders/${itemId}/deliveries/`, {
           location: location.id,
@@ -370,7 +647,8 @@ export function useConfirmProcurementActionMutation() {
 
       if (action === 'approve' || action === 'reject') {
         const isOrder =
-          (reference && (reference.startsWith('BC') || reference.startsWith('PO'))) || false;
+          entityKind === 'po' ||
+          (!entityKind && reference && (reference.startsWith('BC') || reference.startsWith('PO')));
         if (isOrder) {
           const po = await api.get(`/procurement/purchase-orders/${itemId}/`);
           if (po.status === 'draft') {
@@ -404,11 +682,7 @@ export function useConfirmProcurementActionMutation() {
       return { ok: true };
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['procurement'] });
-      qc.invalidateQueries({ queryKey: ['deliveries'] });
-      qc.invalidateQueries({ queryKey: ['materials'] });
-      qc.invalidateQueries({ queryKey: ['budget-lines'] });
-      qc.invalidateQueries({ queryKey: ['dashboard'] });
+      invalidateFinancialQueries(qc);
     },
   });
 }

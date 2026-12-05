@@ -88,6 +88,7 @@ export default function MaterialsPage() {
   const reorderMaterial = useReorderMaterialMutation();
 
   const stockItems = data?.stock || [];
+  const catalogItems = data?.catalog || stockItems;
   const movements = data?.movements || [];
 
   const kpis = useMemo(() => {
@@ -396,8 +397,8 @@ export default function MaterialsPage() {
 
   const activeConfig = (() => {
     if (activeTab === 'movements') return { columns: movementColumns, rows: movements };
-    if (activeTab === 'materials') return { columns: catalogColumns, rows: stockItems };
-    if (activeTab === 'forecast') return { columns: forecastColumns, rows: stockItems };
+    if (activeTab === 'materials') return { columns: catalogColumns, rows: catalogItems };
+    if (activeTab === 'forecast') return { columns: forecastColumns, rows: catalogItems };
     return { columns: stockColumns, rows: stockItems };
   })();
 
@@ -446,9 +447,9 @@ export default function MaterialsPage() {
               setFormError('');
               setMovementForm((f) => ({
                 ...f,
-                materialId: stockItems.some((m) => m.id === f.materialId)
+                materialId: catalogItems.some((m) => m.id === f.materialId)
                   ? f.materialId
-                  : stockItems[0]?.id || '',
+                  : catalogItems[0]?.id || '',
               }));
               setMovementModalOpen(true);
             }}
@@ -712,7 +713,7 @@ export default function MaterialsPage() {
               onChange={(e) => setMovementForm((f) => ({ ...f, materialId: e.target.value }))}
               className="h-10 rounded-xl border border-[#CBD5E1] bg-white px-3 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
             >
-              {stockItems.map((m) => (
+              {catalogItems.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.name} ({m.unit})
                 </option>
